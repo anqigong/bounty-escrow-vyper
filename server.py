@@ -1,7 +1,7 @@
 # 江安失物招领 · 悬赏托管 —— 实用产品原型（本地模拟链 + 持久化 + 多用户）
 # 运行: uv run --no-project --python 3.12 --with vyper==0.4.3 --with titanoboa==0.2.8 python server.py
 # 打开: http://127.0.0.1:8765
-import json, os, re, sys
+import json, os, re, sys, hashlib
 from decimal import Decimal
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import boa
@@ -40,11 +40,19 @@ class Chain:
         self.journal.append({"name": "小川", "action": "claim", "payload": {"id": 3}})
         self._save()
 
+    @staticmethod
+    def _hash(pw):
+        return hashlib.sha256(("bounty:" + pw).encode()).hexdigest()
+
     def _load(self):
         if os.path.exists(STATE_FILE):
             d = json.load(open(STATE_FILE, encoding="utf-8"))
-            return d.get("users", {}), d.get("journal", [])
-        return {n: boa.env.generate_address() for n in SEED}, []
+            users = d.get("users", {})
+            for n, v in users.items():
+                if isinstance(v, str):
+                    users[n] = {"addr": v, "pw": self._hash("123456")}
+            return users, d.get("journal", [])
+        return {n: {"addr": boa.env.generate_address(), "pw": self._hash("123456")} for n in SEED}, []
 
     def _save(self):
         json.dump({"users": self.users, "journal": self.journal},
@@ -53,31 +61,39 @@ class Chain:
     def rebuild(self):
         self.c = boa.load(CONTRACT)
         self.meta = {}
-        for a in self.users.values():
-            boa.env.set_balance(a, 100 * ETH)
+        for u in self.users.values():
+            boa.env.set_balance(u["addr"], 100 * ETH)
         for j in self.journal:
             self._apply(j["name"], j["action"], j["payload"])
 
     def reset(self):
-        self.users = {n: boa.env.generate_address() for n in SEED}
+        self.users = {n: {"addr": boa.env.generate_address(), "pw": self._hash("123456")} for n in SEED}
         self.journal = []
         self.rebuild()
         self._seed()
-        return {"ok": True, "msg": "已重置：3 个演示身份各 100 ETH + 4 条示例悬赏（含 1 条已认领）"}
+        return {"ok": True, "msg": "已重置：演示账号 小川/小江/小安（密码 123456）各 100 ETH + 4 条示例悬赏"}
 
-    def add_user(self, name):
+    def register(self, name, pw):
         name = name.strip()
-        if not name:
-            return {"ok": False, "msg": "名字不能为空"}
+        if not name or not pw:
+            return {"ok": False, "msg": "账号和密码不能为空"}
         if name in self.users:
-            return {"ok": False, "msg": "该身份已存在"}
-        self.users[name] = boa.env.generate_address()
-        boa.env.set_balance(self.users[name], 100 * ETH)
+            return {"ok": False, "msg": "该账号已存在，请直接登录"}
+        addr = boa.env.generate_address()
+        self.users[name] = {"addr": addr, "pw": self._hash(pw)}
+        boa.env.set_balance(addr, 100 * ETH)
         self._save()
-        return {"ok": True, "msg": f"已创建身份 {name}（100 ETH）"}
+        return {"ok": True, "msg": f"注册成功：{name}（100 ETH），已自动登录"}
+
+    def login(self, name, pw):
+        name = name.strip()
+        u = self.users.get(name)
+        if not u or u["pw"] != self._hash(pw):
+            return {"ok": False, "msg": "账号或密码错误"}
+        return {"ok": True, "msg": f"登录成功：{name}"}
 
     def _apply(self, name, action, p):
-        addr = self.users[name]
+        addr = self.users[name]["addr"]
         boa.env.eoa = addr
         c = self.c
         if action == "publish":
@@ -120,7 +136,7 @@ class Chain:
                        "title": m.get("title", desc), "cat": m.get("cat", "其他"), "loc": m.get("loc", ""),
                        "orig_reward": m.get("reward", str(rw))})
         return {
-            "users": [{"name": n, "addr": a, "balance": boa.env.get_balance(a) / ETH} for n, a in self.users.items()],
+            "users": [{"name": n, "addr": u["addr"], "balance": boa.env.get_balance(u["addr"]) / ETH} for n, u in self.users.items()],
             "contract_balance": boa.env.get_balance(self.c.address) / ETH,
             "next_id": self.c.next_id(),
             "bounties": bs,
@@ -164,9 +180,16 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px
 <h1>江安失物招领 · 悬赏托管</h1>
 <p class=sub>校园失物招领悬赏平台 · Vyper 合约强制托管规则 · 本地模拟链演示 · 状态自动保存</p>
 <div class=bar>
-  <label>当前身份</label><select id=userSel onchange="setUser(this.value)"></select>
-  <input id=newName placeholder="新身份名字" style="width:120px">
-  <button class="act a-claim" onclick="addUser()">新建身份</button>
+  <span id=authBox>
+    <input id=lg_name placeholder="账号" style="width:110px">
+    <input id=lg_pw type=password placeholder="密码" style="width:110px">
+    <button class="act a-claim" onclick="login()">登录</button>
+    <button class="act a-cancel" onclick="register()">注册</button>
+  </span>
+  <span id=userBox style="display:none">
+    <label>当前账号</label> <b id=curName></b>
+    <button class="act a-cancel" onclick="logout()">退出</button>
+  </span>
   <span class=bal id=bal></span>
   <button class="act a-cancel" onclick="doReset()">重置演示</button>
 </div>
@@ -184,7 +207,7 @@ const TABS=[['hall','悬赏大厅'],['mine','我的发布'],['claims','我的认
 const $=id=>document.getElementById(id);
 const fmt=x=>(+x).toFixed(2);
 async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});return r.json()}
-async function refresh(){S=await api('/api/state');if(!S.users.find(u=>u.name===CUR))CUR=S.users[0]?S.users[0].name:'';localStorage.setItem('cur',CUR);
+async function refresh(){S=await api('/api/state');if(!S.users.find(u=>u.name===CUR))CUR='';localStorage.setItem('cur',CUR);
   if(isTyping()){updateSide();if($('hl'))$('hl').innerHTML=hallListHtml();}
   else render();}
 function isTyping(){const a=document.activeElement;return a&&(a.tagName==='INPUT'||a.tagName==='SELECT'||a.tagName==='TEXTAREA')}
@@ -195,11 +218,12 @@ function hallListHtml(){const list=filtered().map(b=>itemHtml(b,false)).join('')
   if(list)return list;
   return S.bounties.length===0?'<div class=empty>还没有悬赏，去「发布悬赏」创建第一条</div>':'<div class=empty>没有匹配当前筛选的悬赏，试试清空搜索词或把类别/状态改回「全部」</div>'}
 function renderHallList(){if($('hl'))$('hl').innerHTML=hallListHtml()}
-function setUser(n){CUR=n;localStorage.setItem('cur',n);render()}
-async function addUser(){const r=await api('/api/user',{name:$('newName').value});flash(r);if(r.ok){CUR=$('newName').value.trim();$('newName').value='';}await refresh()}
-async function doReset(){const r=await api('/api/reset',{});flash(r);await refresh()}
+async function login(){const r=await api('/api/login',{name:$('lg_name').value,pw:$('lg_pw').value});flash(r);if(r.ok){CUR=$('lg_name').value.trim();$('lg_pw').value='';}await refresh()}
+async function register(){const r=await api('/api/register',{name:$('lg_name').value,pw:$('lg_pw').value});flash(r);if(r.ok){CUR=$('lg_name').value.trim();$('lg_name').value='';$('lg_pw').value='';}await refresh()}
+function logout(){CUR='';localStorage.setItem('cur','');render()}
+async function doReset(){const r=await api('/api/reset',{});flash(r);CUR='';localStorage.setItem('cur','');await refresh()}
 function flash(r){$('msg').innerHTML=`<div class="msg ${r.ok?'ok':'no'}">${r.ok?'✓':'✗'} ${r.msg}</div>`}
-async function act(action,p){const r=await api('/api/action',{actor:CUR,action,payload:p});flash(r);await refresh()}
+async function act(action,p){if(!CUR){flash({ok:false,msg:'请先登录或注册'});return;}const r=await api('/api/action',{actor:CUR,action,payload:p});flash(r);await refresh()}
 function statusOf(b){if(b.settled)return b.reward==='0'&&b.claimer==='0x0000000000000000000000000000000000000000'?'cancel':'done';return b.claimer==='0x0000000000000000000000000000000000000000'?'open':'claimed'}
 function stBadge(b){const s=statusOf(b);const m={open:['b-open','待认领'],claimed:['b-claimed','已认领'],done:['b-done','已结算'],cancel:['b-cancel','已取消']};return `<span class="badge ${m[s][0]}">${m[s][1]}</span>`}
 function nameOf(addr){const u=S.users.find(u=>u.addr===addr);return u?u.name:(addr==='0x0000000000000000000000000000000000000000'?'—':addr.slice(0,8))}
@@ -227,7 +251,10 @@ function filtered(){
   });
 }
 function render(){
-  $('userSel').innerHTML=S.users.map(u=>`<option ${u.name===CUR?'selected':''}>${u.name}</option>`).join('');
+  const logged=!!S.users.find(u=>u.name===CUR);
+  $('authBox').style.display=logged?'none':'';
+  $('userBox').style.display=logged?'':'none';
+  $('curName').textContent=CUR;
   updateSide();
   $('tabs').innerHTML=TABS.map(t=>`<button class="${TAB===t[0]?'on':''}" onclick="TAB='${t[0]}';render()">${t[1]}</button>`).join('');
   $('rules').innerHTML='① 发布必锁酬金<br>② 失主不能自认领<br>③ 一悬赏一拾得者<br>④ 仅失主可确认/取消<br>⑤ 已认领不可取消<br>⑥ 结算后不可重复操作<br><br>权限由合约 assert 强制，前端不灰按钮。';
@@ -291,11 +318,18 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", 0))
-        body = json.loads(self.rfile.read(n) or b"{}")
+        raw = self.rfile.read(n) or b"{}"
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("gbk", errors="replace")
+        body = json.loads(text)
         if self.path == "/api/action":
             self._send(200, self.chain.act(body.get("actor", ""), body.get("action", ""), body.get("payload", {})))
-        elif self.path == "/api/user":
-            self._send(200, self.chain.add_user(body.get("name", "")))
+        elif self.path == "/api/register":
+            self._send(200, self.chain.register(body.get("name", ""), body.get("pw", "")))
+        elif self.path == "/api/login":
+            self._send(200, self.chain.login(body.get("name", ""), body.get("pw", "")))
         elif self.path == "/api/reset":
             self._send(200, self.chain.reset())
         else:
