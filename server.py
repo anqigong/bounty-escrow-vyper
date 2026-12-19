@@ -1,466 +1,280 @@
-import json
-import re
-import sys
+# 江安失物招领 · 悬赏托管 —— 实用产品原型（本地模拟链 + 持久化 + 多用户）
+# 运行: uv run --no-project --python 3.12 --with vyper==0.4.3 --with titanoboa==0.2.8 python server.py
+# 打开: http://127.0.0.1:8765
+import json, os, re, sys
 from http.server import BaseHTTPRequestHandler, HTTPServer
-
 import boa
 
-sys.stdout.reconfigure(encoding="utf-8")
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
 
+HERE = os.path.dirname(os.path.abspath(__file__))
+CONTRACT = os.path.join(HERE, "BountyEscrow.vy")
+STATE_FILE = os.path.join(HERE, "state.json")
 ETH = 10**18
-ZERO = "0x" + "0" * 40
 PORT = 8765
-
-PAGE = r"""<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>江安失物招领悬赏托管 · 角色工作台</title>
-<style>
-  :root { color-scheme: dark; }
-  * { box-sizing: border-box; }
-  body { margin:0; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif;
-         background:#0f1420; color:#e6e9ef; line-height:1.55; }
-  .wrap { max-width: 1040px; margin:0 auto; padding: 28px 20px 64px; }
-  header { display:flex; justify-content:space-between; align-items:flex-start; gap:16px; flex-wrap:wrap; }
-  h1 { font-size:24px; margin:0; }
-  .sub { color:#9aa4b8; font-size:13px; margin:4px 0 0; }
-  h2 { font-size:16px; color:#e6e9ef; margin:22px 0 10px; font-weight:600; }
-  h3 { font-size:14px; color:#9aa4b8; margin:18px 0 8px; font-weight:600; }
-  button { font-family:inherit; font-size:14px; cursor:pointer; border-radius:8px;
-           border:1px solid #2c3852; background:#1c2538; color:#e6e9ef; padding:7px 14px; }
-  button:hover { border-color:#4a5b82; background:#222d45; }
-  button.primary { background:#1d4ed8; border-color:#2563eb; font-weight:600; }
-  button.primary:hover { background:#2563eb; }
-  button.ghost { background:transparent; color:#9aa4b8; }
-  .tabs { display:flex; gap:8px; flex-wrap:wrap; margin-top:18px; }
-  .tab { border-radius:999px; padding:8px 18px; font-weight:600; }
-  .tab.active { background:#1d4ed8; border-color:#2563eb; color:#fff; }
-  .banner { border-radius:12px; padding:14px 16px; margin-top:14px; font-size:15px;
-            background:#161c2b; border:1px solid #232c40; color:#cbd5e1; }
-  .banner.ok { background:#102a1e; border-color:#1f6f43; color:#86efac; }
-  .banner.reject { background:#2c1219; border-color:#7f2733; color:#fca5a5; }
-  .banner code { background:rgba(0,0,0,.35); padding:2px 7px; border-radius:6px; color:#fff; font-size:13px; }
-  .chips { display:flex; gap:10px; flex-wrap:wrap; margin:10px 0; }
-  .chip { background:#0d1220; border:1px solid #232c40; border-radius:8px; padding:8px 14px; font-size:14px; color:#9aa4b8; }
-  .chip b { color:#fbbf24; font-size:16px; }
-  .accounts { display:grid; grid-template-columns:repeat(auto-fit,minmax(190px,1fr)); gap:12px; }
-  .account { background:#161c2b; border:2px solid #232c40; border-radius:12px; padding:12px 14px; cursor:pointer; transition:.15s; }
-  .account:hover { border-color:#3a4a6e; }
-  .account.active { border-color:#3b82f6; box-shadow:0 0 0 3px rgba(59,130,246,.18); }
-  .account.vault { cursor:default; border-style:dashed; }
-  .acc-top { display:flex; align-items:center; gap:8px; }
-  .acc-key { width:24px; height:24px; border-radius:6px; background:#232c40; display:flex;
-             align-items:center; justify-content:center; font-weight:700; font-size:13px; color:#9aa4b8; }
-  .acc-name { font-weight:600; }
-  .tag { margin-left:auto; font-size:11px; background:#1d3a63; color:#7dd3fc; padding:1px 8px; border-radius:999px; }
-  .persona { color:#6b7488; font-size:12px; margin-top:2px; }
-  .addr { color:#6b7488; font-family:Consolas,monospace; font-size:12px; margin:6px 0 2px; }
-  .balance { font-size:22px; font-weight:700; color:#fbbf24; }
-  .balance span { font-size:13px; color:#9aa4b8; font-weight:400; }
-  .panel { background:#161c2b; border:1px solid #232c40; border-radius:12px; padding:14px 16px; }
-  .publish { display:flex; gap:14px; align-items:flex-end; flex-wrap:wrap; }
-  .publish label { display:flex; flex-direction:column; gap:6px; font-size:13px; color:#9aa4b8; }
-  .publish input { background:#0d1220; border:1px solid #2c3852; color:#e6e9ef; border-radius:8px;
-                   padding:8px 10px; font-size:14px; font-family:inherit; }
-  .publish input#desc { width:260px; }
-  .publish input#value { width:110px; }
-  .bounty { background:#161c2b; border:1px solid #232c40; border-radius:12px; padding:14px 16px; margin-bottom:12px; }
-  .bounty.done { opacity:.75; }
-  .b-top { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
-  .bid { font-family:Consolas,monospace; color:#c4b5fd; font-weight:700; font-size:15px; }
-  .bdesc { font-weight:600; font-size:16px; }
-  .pill { padding:2px 10px; border-radius:999px; font-size:12px; font-weight:600; margin-left:auto; }
-  .pill.amber { background:#3a2c12; color:#fbbf24; border:1px solid #7a5a1c; }
-  .pill.blue { background:#12283f; color:#7dd3fc; border:1px solid #255b8a; }
-  .pill.gray { background:#1c2333; color:#9aa4b8; border:1px solid #2c3852; }
-  .roletag { font-size:12px; padding:2px 10px; border-radius:999px; border:1px solid #2c3852; color:#9aa4b8; }
-  .roletag.owner { background:#3a2c12; color:#fbbf24; border-color:#7a5a1c; }
-  .roletag.finder { background:#12283f; color:#7dd3fc; border-color:#255b8a; }
-  .b-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin:12px 0; font-size:14px; }
-  .b-grid label { display:block; color:#6b7488; font-size:12px; }
-  .b-grid b { color:#cbd5e1; font-weight:600; }
-  .b-actions { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
-  .logs { display:flex; flex-direction:column; gap:6px; font-size:13px; }
-  .log { display:flex; gap:10px; align-items:baseline; }
-  .evname { font-family:Consolas,monospace; color:#c4b5fd; font-size:12px; min-width:150px; }
-  .empty { color:#6b7488; font-size:14px; }
-  .rolepanel { margin-top:14px; font-size:13px; color:#9aa4b8; }
-  .rolepanel b { color:#cbd5e1; }
-  .rolepanel table { width:100%; border-collapse:collapse; margin:8px 0; font-size:13px; }
-  .rolepanel th, .rolepanel td { text-align:left; padding:4px 8px; border-bottom:1px solid #232c40; }
-  .rolepanel th { color:#6b7488; font-weight:600; }
-  .rolepanel .no { color:#f87171; }
-  .rolepanel .yes { color:#4ade80; }
-  .stateflow { font-family:Consolas,monospace; font-size:12px; color:#7dd3fc; margin-top:6px; }
-  footer { color:#6b7488; font-size:12px; margin-top:28px; text-align:center; }
-</style>
-</head>
-<body>
-<div class="wrap">
-  <header>
-    <div>
-      <h1>江安失物招领悬赏托管</h1>
-      <p class="sub">角色工作台 · BountyEscrow.vy · Vyper 0.4.3 · Titanoboa 本地模拟链（测试币，非主网）</p>
-    </div>
-    <button class="ghost" onclick="resetAll()">重置演示</button>
-  </header>
-
-  <div id="banner" class="banner">选择角色工作台后操作；是否允许由合约规则判定，界面不做灰化限制。</div>
-
-  <div class="panel rolepanel">
-    <b>角色与规则</b>　角色相对每条悬赏：同一账户在悬赏 1 是失主、在悬赏 2 可能是拾得者或路人。
-    <table>
-      <tr><th>操作</th><th>失主</th><th>拾得者</th><th>路人</th></tr>
-      <tr><td>发布 publish</td><td class="yes">✓ 成为失主</td><td class="yes">✓</td><td class="yes">✓</td></tr>
-      <tr><td>认领 claim</td><td class="no">✗ 不能自领</td><td class="no">✗ 已被认领</td><td class="yes">✓ 未认领时</td></tr>
-      <tr><td>确认 confirm</td><td class="yes">✓ 已认领时</td><td class="no">✗ 仅失主</td><td class="no">✗ 仅失主</td></tr>
-      <tr><td>取消 cancel</td><td class="yes">✓ 未认领时</td><td class="no">✗ 仅失主</td><td class="no">✗ 仅失主</td></tr>
-    </table>
-    <div class="stateflow">待认领 →认领→ 已认领 →失主确认→ 已结算(放款)　|　待认领 →失主取消→ 已取消(退款)　|　已认领后失主不可取消</div>
-  </div>
-
-  <div class="tabs" id="tabs"></div>
-  <div id="view"></div>
-
-  <h2>事件日志</h2>
-  <div class="panel logs" id="events"></div>
-
-  <footer>每次点击都由后端真实调用链上合约；成功/拒绝与回退原因均来自 Titanoboa 模拟链执行结果。</footer>
-</div>
-<script>
-let state = null;
-let actor = 'A';
-let view = 'owner';
-const ROLE_TABS = [
-  ['owner', '失主工作台', 'A'],
-  ['finder', '拾得者工作台', 'B'],
-  ['bystander', '路人工作台', 'C'],
-  ['all', '自由模式', null],
-];
-const ACTION_TEXT = { publish: '发布悬赏', claim: '认领', confirm: '确认放款', cancel: '取消悬赏' };
-const PERSONA = { A: '演示中扮演失主', B: '演示中扮演拾得者', C: '演示中扮演路人' };
-const $ = id => document.getElementById(id);
-const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const shortAddr = a => a.slice(0, 6) + '…' + a.slice(-4);
-const r6 = x => Math.round(x * 1e6) / 1e6;
-
-async function refresh() {
-  state = await (await fetch('/api/state')).json();
-  render();
-}
-function setView(v) {
-  view = v;
-  const t = ROLE_TABS.find(t => t[0] === v);
-  if (t[2]) actor = t[2];
-  render();
-}
-function selectActor(k) { actor = k; render(); }
-async function act(action, payload) {
-  const res = await (await fetch('/api/action', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ actor, action, payload })
-  })).json();
-  state = res.state;
-  render();
-}
-function doPublish() {
-  const desc = $('desc').value.trim();
-  const value = parseFloat($('value').value);
-  act('publish', { desc: desc, value: isNaN(value) ? 0 : value });
-}
-async function resetAll() {
-  await fetch('/api/reset', { method: 'POST' });
-  await refresh();
-}
-
-function chips(items) {
-  return `<div class="chips">${items.map(([k, v]) => `<div class="chip">${k} <b>${v} ETH</b></div>`).join('')}</div>`;
-}
-function publishForm() {
-  return `<div class="panel publish">
-    <label>物品描述 <input id="desc" maxlength="32" value="黑色雨伞@图书馆"></label>
-    <label>酬金 (ETH) <input id="value" type="number" min="0" step="0.1" value="1"></label>
-    <button class="primary" onclick="doPublish()">发布悬赏（锁入酬金）</button>
-  </div>`;
-}
-function statusOf(b) {
-  return b.settled ? ['已结算', 'gray'] : (b.claimer ? ['已认领', 'blue'] : ['待认领', 'amber']);
-}
-function roleOf(b) {
-  return b.owner_key === actor ? ['失主', 'owner'] : (b.claimer_key === actor ? ['拾得者', 'finder'] : ['路人', '']);
-}
-function bountyCard(b, actions) {
-  const st = statusOf(b), role = roleOf(b);
-  return `<div class="bounty ${b.settled ? 'done' : ''}">
-    <div class="b-top">
-      <span class="bid">#${b.id}</span><span class="bdesc">${esc(b.desc)}</span>
-      <span class="roletag ${role[1]}">你的角色：${role[0]}</span>
-      <span class="pill ${st[1]}">${st[0]}</span>
-    </div>
-    <div class="b-grid">
-      <div><label>失主</label><b>${b.owner}</b></div>
-      <div><label>认领人</label><b>${b.claimer === null ? '（无）' : b.claimer}</b></div>
-      <div><label>锁定酬金</label><b>${b.reward} ETH</b></div>
-      <div><label>已结算</label><b>${b.settled ? '是' : '否'}</b></div>
-    </div>
-    <div class="b-actions">${actions}</div>
-  </div>`;
-}
-const claimBtn = b => `<button title="先到先得；失主不能认领自己的悬赏" onclick="act('claim', {id: ${b.id}})">认领</button>`;
-const confirmBtn = b => `<button title="仅失主可确认放款" onclick="act('confirm', {id: ${b.id}})">确认放款</button>`;
-const cancelBtn = b => `<button title="仅失主、且无人认领时可取消退款" onclick="act('cancel', {id: ${b.id}})">取消悬赏</button>`;
-const allBtns = b => claimBtn(b) + confirmBtn(b) + cancelBtn(b);
-const claimable = b => !b.claimer && !b.settled && b.owner_key !== actor;
-
-function accountsHtml() {
-  return `<div class="accounts">` + state.accounts.map(acc => `
-    <div class="account ${actor === acc.key ? 'active' : ''}" onclick="selectActor('${acc.key}')">
-      <div class="acc-top"><span class="acc-key">${acc.key}</span><span class="acc-name">${acc.name}</span>
-        ${actor === acc.key ? '<span class="tag">当前账户</span>' : ''}</div>
-      <div class="persona">${PERSONA[acc.key] || ''}</div>
-      <div class="addr">${shortAddr(acc.address)}</div>
-      <div class="balance">${acc.balance} <span>ETH</span></div>
-    </div>`).join('') + `
-    <div class="account vault">
-      <div class="acc-top"><span class="acc-name">合约托管</span></div>
-      <div class="addr">BountyEscrow</div>
-      <div class="balance">${state.contract_balance} <span>ETH</span></div>
-    </div></div>`;
-}
-
-function ownerView() {
-  const my = state.accounts.find(a => a.key === actor);
-  const mine = state.bounties.filter(b => b.owner_key === actor);
-  const locked = r6(mine.filter(b => !b.settled).reduce((s, b) => s + b.reward, 0));
-  return `<h2>失主工作台 · ${my.name}</h2>` +
-    chips([['我的余额', my.balance], ['我托管中', locked]]) +
-    `<h3>发布新悬赏</h3>` + publishForm() +
-    `<h3>我发布的悬赏（${mine.length}）</h3>` +
-    (mine.length ? mine.map(b => {
-      const act = b.settled ? '<span class="empty">已结算，无可用操作</span>'
-        : (b.claimer ? confirmBtn(b) : cancelBtn(b));
-      return bountyCard(b, act);
-    }).join('') : '<div class="empty">还没有发布悬赏。</div>');
-}
-
-function finderView() {
-  const my = state.accounts.find(a => a.key === actor);
-  const mine = state.bounties.filter(b => b.claimer_key === actor);
-  const pending = r6(mine.filter(b => !b.settled).reduce((s, b) => s + b.reward, 0));
-  const avail = state.bounties.filter(claimable);
-  return `<h2>拾得者工作台 · ${my.name}</h2>` +
-    chips([['我的余额', my.balance], ['待收款', pending]]) +
-    `<h3>我认领的悬赏（${mine.length}）</h3>` +
-    (mine.length ? mine.map(b => bountyCard(b,
-      b.settled ? '<span class="empty">已收款</span>' : '<span class="empty">等待失主确认…</span>')).join('')
-      : '<div class="empty">还没有认领。</div>') +
-    `<h3>可认领的悬赏（${avail.length}）</h3>` +
-    (avail.length ? avail.map(b => bountyCard(b, claimBtn(b))).join('')
-      : '<div class="empty">暂无可认领悬赏。</div>');
-}
-
-function bystanderView() {
-  const my = state.accounts.find(a => a.key === actor);
-  const target = state.bounties.find(b => !b.settled && b.owner_key !== actor);
-  return `<h2>路人工作台 · ${my.name}</h2>` +
-    chips([['我的余额', my.balance]]) +
-    `<h3>公开悬赏板（${state.bounties.length}）</h3>` +
-    (state.bounties.length ? state.bounties.map(b =>
-      bountyCard(b, claimable(b) ? claimBtn(b) : '<span class="empty">仅浏览</span>')).join('')
-      : '<div class="empty">暂无悬赏。</div>') +
-    `<h3>发布自己的悬赏</h3>` + publishForm() +
-    (target ? `<h3>越权尝试（应被合约拒绝）</h3>
-      <div class="panel">
-        <div class="empty">对悬赏 #${target.id}（失主 ${target.owner}）尝试非失主操作：</div>
-        <div class="b-actions">${confirmBtn(target)}${cancelBtn(target)}</div>
-      </div>` : '');
-}
-
-function allView() {
-  return `<h2>选择操作账户（点击卡片切换）</h2>` + accountsHtml() +
-    `<h3>发布悬赏</h3>` + publishForm() +
-    `<h3>悬赏列表（所有按钮始终可点，规则由合约判定）</h3>` +
-    (state.bounties.length ? state.bounties.map(b => bountyCard(b, allBtns(b))).join('')
-      : '<div class="empty">暂无悬赏，先由任意账户发布一条。</div>');
-}
-
-function render() {
-  if (!state) return;
-  $('tabs').innerHTML = ROLE_TABS.map(t =>
-    `<button class="tab ${view === t[0] ? 'active' : ''}" onclick="setView('${t[0]}')">${t[1]}</button>`).join('');
-  $('view').innerHTML =
-    view === 'owner' ? ownerView() :
-    view === 'finder' ? finderView() :
-    view === 'bystander' ? bystanderView() : allView();
-
-  const ev = state.events || [];
-  $('events').innerHTML = ev.length
-    ? ev.slice().reverse().map(e => `<div class="log"><span class="evname">${e.event}</span><span>${esc(e.summary)}</span></div>`).join('')
-    : '<div class="empty">还没有事件。</div>';
-
-  const last = state.last;
-  const banner = $('banner');
-  if (!last) {
-    banner.className = 'banner';
-    banner.innerHTML = '选择角色工作台后操作；是否允许由合约规则判定，界面不做灰化限制。角色随悬赏变化，见上方角色表。';
-  } else if (last.ok) {
-    banner.className = 'banner ok';
-    banner.innerHTML = `<b>成功</b> · ${last.actor_name} · ${ACTION_TEXT[last.action] || last.action}${last.detail ? ' · ' + esc(last.detail) : ''}`;
-  } else {
-    banner.className = 'banner reject';
-    banner.innerHTML = `<b>被合约拒绝</b> · ${last.actor_name} · ${ACTION_TEXT[last.action] || last.action} · 原因：<code>${esc(last.reason)}</code>`;
-  }
-}
-
-refresh();
-</script>
-</body>
-</html>
-"""
+SEED = ["小川", "小江", "小安"]
+CATS = ["证件", "电子产品", "钥匙", "书包", "其他"]
 
 
 class Chain:
     def __init__(self):
-        self.reset()
+        self.users, self.journal = self._load()
+        self.rebuild()
+
+    def _load(self):
+        if os.path.exists(STATE_FILE):
+            d = json.load(open(STATE_FILE, encoding="utf-8"))
+            return d.get("users", {}), d.get("journal", [])
+        return {n: boa.env.generate_address() for n in SEED}, []
+
+    def _save(self):
+        json.dump({"users": self.users, "journal": self.journal},
+                  open(STATE_FILE, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+    def rebuild(self):
+        self.c = boa.load(CONTRACT)
+        self.meta = {}
+        for a in self.users.values():
+            boa.env.set_balance(a, 100 * ETH)
+        for j in self.journal:
+            self._apply(j["name"], j["action"], j["payload"])
 
     def reset(self):
-        self.escrow = boa.load("BountyEscrow.vy")
-        self.accounts = {
-            "A": boa.env.eoa,
-            "B": boa.env.generate_address(),
-            "C": boa.env.generate_address(),
-        }
-        for a in self.accounts.values():
-            boa.env.set_balance(a, 100 * ETH)
-        self.names = {"A": "账户 A", "B": "账户 B", "C": "账户 C"}
-        self.address_map = {v.lower(): k for k, v in self.accounts.items()}
-        self.events = []
-        self.last = None
+        self.users = {n: boa.env.generate_address() for n in SEED}
+        self.journal = []
+        self._save()
+        self.rebuild()
+        return {"ok": True, "msg": "已重置为初始状态（3 个演示身份，各 100 ETH）"}
 
-    def label(self, addr):
-        s = str(addr).lower()
-        k = self.address_map.get(s)
-        return self.names[k] if k else s[:10] + "…"
+    def add_user(self, name):
+        name = name.strip()
+        if not name:
+            return {"ok": False, "msg": "名字不能为空"}
+        if name in self.users:
+            return {"ok": False, "msg": "该身份已存在"}
+        self.users[name] = boa.env.generate_address()
+        boa.env.set_balance(self.users[name], 100 * ETH)
+        self._save()
+        return {"ok": True, "msg": f"已创建身份 {name}（100 ETH）"}
+
+    def _apply(self, name, action, p):
+        addr = self.users[name]
+        boa.env.eoa = addr
+        c = self.c
+        if action == "publish":
+            bid = c.next_id()
+            c.publish(p["desc"], value=int(float(p["reward"]) * ETH))
+            self.meta[bid] = {"title": p["title"], "cat": p["cat"], "loc": p["loc"]}
+            return True, f"{name} 发布「{p['title']}」悬赏 #{bid}，锁入 {p['reward']} ETH"
+        if action == "claim":
+            c.claim(int(p["id"]))
+            return True, f"{name} 认领悬赏 #{p['id']}"
+        if action == "confirm":
+            c.confirm(int(p["id"]))
+            return True, f"{name} 确认放款悬赏 #{p['id']}，酬金转给拾得者"
+        if action == "cancel":
+            c.cancel(int(p["id"]))
+            return True, f"{name} 取消悬赏 #{p['id']}，退款回失主"
+        return False, "unknown action"
+
+    def act(self, name, action, p):
+        if name not in self.users:
+            return {"ok": False, "msg": "身份不存在"}
+        try:
+            ok, msg = self._apply(name, action, p)
+        except Exception as e:
+            m = re.search(r"<([^<>\n]+)>", str(e))
+            return {"ok": False, "msg": "合约拒绝: " + (m.group(1) if m else str(e).splitlines()[0])}
+        self.journal.append({"name": name, "action": action, "payload": p})
+        self._save()
+        return {"ok": ok, "msg": msg}
 
     def snapshot(self):
-        bounties = []
-        for i in range(1, self.escrow.next_id()):
-            b = self.escrow.bounties(i)
-            bounties.append({
-                "id": i,
-                "owner": self.label(b[0]),
-                "owner_key": self.address_map.get(str(b[0]).lower()),
-                "claimer": None if str(b[1]).lower() == ZERO else self.label(b[1]),
-                "claimer_key": None if str(b[1]).lower() == ZERO else self.address_map.get(str(b[1]).lower()),
-                "reward": round(b[2] / ETH, 6),
-                "desc": b[3],
-                "settled": bool(b[4]),
-            })
+        bs = []
+        for i in range(1, self.c.next_id()):
+            o, cl, rw, desc, settled = self.c.bounties(i)
+            m = self.meta.get(i, {})
+            bs.append({"id": i, "owner": o, "claimer": cl, "reward": str(rw),
+                       "desc": desc, "settled": settled,
+                       "title": m.get("title", desc), "cat": m.get("cat", "其他"), "loc": m.get("loc", "")})
         return {
-            "accounts": [
-                {"key": k, "name": self.names[k], "address": str(v),
-                 "balance": round(boa.env.get_balance(v) / ETH, 4)}
-                for k, v in self.accounts.items()
-            ],
-            "contract_balance": round(boa.env.get_balance(self.escrow.address) / ETH, 4),
-            "next_id": self.escrow.next_id(),
-            "bounties": bounties,
-            "events": self.events[-14:],
-            "last": self.last,
+            "users": [{"name": n, "addr": a, "balance": boa.env.get_balance(a) / ETH} for n, a in self.users.items()],
+            "contract_balance": boa.env.get_balance(self.c.address) / ETH,
+            "next_id": self.c.next_id(),
+            "bounties": bs,
+            "cats": CATS,
         }
 
-    def summarize(self, ev, d):
-        if ev == "BountyPublished":
-            return f"悬赏 #{d['bounty_id']} 发布：{d['desc']}，锁定 {round(d['reward'] / ETH, 6)} ETH"
-        if ev == "BountyClaimed":
-            return f"悬赏 #{d['bounty_id']} 被 {self.label(d['claimer'])} 认领"
-        if ev == "BountyConfirmed":
-            return f"悬赏 #{d['bounty_id']} 失主确认，{self.label(d['claimer'])} 收到 {round(d['reward'] / ETH, 6)} ETH"
-        if ev == "BountyCancelled":
-            return f"悬赏 #{d['bounty_id']} 失主取消，退回 {round(d['refund'] / ETH, 6)} ETH"
-        return ev
 
-    def act(self, actor, action, payload):
-        if actor not in self.accounts:
-            self.last = {"ok": False, "reason": "unknown actor", "actor": actor,
-                         "actor_name": actor, "action": action, "detail": ""}
-            return {"result": self.last, "state": self.snapshot()}
-        name = self.names[actor]
-        detail = ""
-        try:
-            with boa.env.prank(self.accounts[actor]):
-                if action == "publish":
-                    desc = str(payload.get("desc", ""))
-                    value = int(round(float(payload.get("value", 0)) * ETH))
-                    self.escrow.publish(desc, value=value)
-                elif action == "claim":
-                    self.escrow.claim(int(payload.get("id", 0)))
-                elif action == "confirm":
-                    self.escrow.confirm(int(payload.get("id", 0)))
-                elif action == "cancel":
-                    self.escrow.cancel(int(payload.get("id", 0)))
-                else:
-                    raise ValueError("unknown action")
-            for l in self.escrow.get_logs():
-                ev = type(l).__name__
-                summary = self.summarize(ev, l._asdict())
-                self.events.append({"event": ev, "actor": actor, "summary": summary})
-                detail = summary
-            self.last = {"ok": True, "reason": "", "actor": actor,
-                         "actor_name": name, "action": action, "detail": detail}
-        except Exception as e:
-            msg = str(e)
-            m = re.search(r"<([^<>\n]+)>", msg)
-            reason = m.group(1) if m else (msg.splitlines()[0][:120] if msg else "reverted")
-            self.last = {"ok": False, "reason": reason, "actor": actor,
-                         "actor_name": name, "action": action, "detail": ""}
-        return {"result": self.last, "state": self.snapshot()}
-
-
-chain = Chain()
+PAGE = r"""<!DOCTYPE html><html lang=zh><head><meta charset=utf-8>
+<meta name=viewport content="width=device-width,initial-scale=1">
+<title>江安失物招领 · 悬赏托管</title>
+<style>
+:root{--bg:#0b1020;--card:#151b30;--line:#2a3350;--tx:#e8ecf8;--mut:#93a0c0;--ac:#5b8cff;--ok:#3ddc97;--no:#ff6b6b;--warn:#ffc857}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.6 "Segoe UI","Microsoft YaHei",sans-serif}
+.wrap{max-width:1060px;margin:0 auto;padding:22px}
+h1{font-size:22px;margin:0 0 4px}.sub{color:var(--mut);margin:0 0 16px;font-size:13px}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 14px;margin-bottom:14px}
+.bar select,.bar input{background:#0b1020;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+.bar .bal{margin-left:auto;color:var(--ok);font-weight:600}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}
+.tabs button{background:var(--card);color:var(--mut);border:1px solid var(--line);border-radius:999px;padding:8px 16px;cursor:pointer}
+.tabs button.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+.grid{display:grid;grid-template-columns:1fr 320px;gap:16px}@media(max-width:860px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+.card h3{margin:0 0 10px;font-size:15px}
+.item{border:1px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px}
+.item .t{font-weight:600}.item .d{color:var(--mut);font-size:13px;margin:4px 0}
+.badge{display:inline-block;font-size:12px;border-radius:6px;padding:1px 8px;margin-right:6px}
+.b-cat{background:#22304f;color:#9fc0ff}.b-open{background:#123528;color:var(--ok)}.b-claimed{background:#3a2f14;color:var(--warn)}.b-done{background:#20263c;color:var(--mut)}.b-cancel{background:#3a1a1a;color:var(--no)}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+button.act{border:0;border-radius:8px;padding:7px 14px;cursor:pointer;color:#fff;font-size:13px}
+.a-claim{background:var(--ac)}.a-confirm{background:var(--ok);color:#06281c}.a-cancel{background:#4a5578}.a-danger{background:var(--no)}
+input,select,textarea{width:100%;background:#0b1020;color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin:4px 0;font:inherit}
+label{font-size:12px;color:var(--mut)}
+.msg{border-radius:10px;padding:10px 14px;margin:10px 0;font-size:14px}
+.msg.ok{background:#123528;color:var(--ok);border:1px solid #1f5c40}.msg.no{background:#3a1a1a;color:var(--no);border:1px solid #6b2a2a}
+table{width:100%;border-collapse:collapse;font-size:13px}td,th{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}
+.mut{color:var(--mut)}.mono{font-family:Consolas,monospace;font-size:12px}
+.filters{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}.filters input,.filters select{width:auto;flex:1;min-width:120px}
+.empty{color:var(--mut);text-align:center;padding:20px}
+</style></head><body><div class=wrap>
+<h1>江安失物招领 · 悬赏托管</h1>
+<p class=sub>校园失物招领悬赏平台 · Vyper 合约强制托管规则 · 本地模拟链演示 · 状态自动保存</p>
+<div class=bar>
+  <label>当前身份</label><select id=userSel onchange="setUser(this.value)"></select>
+  <input id=newName placeholder="新身份名字" style="width:120px">
+  <button class="act a-claim" onclick="addUser()">新建身份</button>
+  <span class=bal id=bal></span>
+  <button class="act a-cancel" onclick="doReset()">重置演示</button>
+</div>
+<div class=tabs id=tabs></div>
+<div id=msg></div>
+<div class=grid><div id=main></div>
+<div>
+  <div class=card><h3>资金对账</h3><div id=accounts></div></div>
+  <div class=card><h3>规则（合约强制）</h3><div id=rules class=mut style="font-size:13px"></div></div>
+</div></div>
+</div>
+<script>
+let S=null, CUR=localStorage.getItem('cur')||'', TAB='hall';
+const TABS=[['hall','悬赏大厅'],['mine','我的发布'],['claims','我的认领'],['post','发布悬赏'],['sec','安全演示']];
+const $=id=>document.getElementById(id);
+const fmt=x=>(+x).toFixed(2);
+async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});return r.json()}
+async function refresh(){S=await api('/api/state');if(!S.users.find(u=>u.name===CUR))CUR=S.users[0]?S.users[0].name:'';localStorage.setItem('cur',CUR);render()}
+function setUser(n){CUR=n;localStorage.setItem('cur',n);render()}
+async function addUser(){const r=await api('/api/user',{name:$('newName').value});flash(r);if(r.ok){CUR=$('newName').value.trim();$('newName').value='';}await refresh()}
+async function doReset(){const r=await api('/api/reset',{});flash(r);await refresh()}
+function flash(r){$('msg').innerHTML=`<div class="msg ${r.ok?'ok':'no'}">${r.ok?'✓':'✗'} ${r.msg}</div>`}
+async function act(action,p){const r=await api('/api/action',{actor:CUR,action,payload:p});flash(r);await refresh()}
+function statusOf(b){if(b.settled)return b.reward==='0'&&b.claimer==='0x0000000000000000000000000000000000000000'?'cancel':'done';return b.claimer==='0x0000000000000000000000000000000000000000'?'open':'claimed'}
+function stBadge(b){const s=statusOf(b);const m={open:['b-open','待认领'],claimed:['b-claimed','已认领'],done:['b-done','已结算'],cancel:['b-cancel','已取消']};return `<span class="badge ${m[s][0]}">${m[s][1]}</span>`}
+function nameOf(addr){const u=S.users.find(u=>u.addr===addr);return u?u.name:(addr==='0x0000000000000000000000000000000000000000'?'—':addr.slice(0,8))}
+function itemHtml(b,manage){
+  const s=statusOf(b);const mine=b.owner===addrOf(CUR);
+  let btns='';
+  if(manage||TAB==='hall'){
+    if(s==='open'&&!mine)btns+=`<button class="act a-claim" onclick="act('claim',{id:${b.id}})">认领</button>`;
+    if(s==='open'&&mine)btns+=`<button class="act a-cancel" onclick="act('cancel',{id:${b.id}})">取消</button>`;
+    if(s==='claimed'&&mine)btns+=`<button class="act a-confirm" onclick="act('confirm',{id:${b.id}})">确认放款</button><button class="act a-cancel" onclick="act('cancel',{id:${b.id}})">取消</button>`;
+  }
+  return `<div class=item><div class=t>${b.title} ${stBadge(b)}<span class="badge b-cat">${b.cat}</span></div>
+  <div class=d>${b.desc}${b.loc?' · 📍'+b.loc:''}</div>
+  <div class=d>酬金 <b style="color:var(--warn)">${fmt(b.reward/1e18)} ETH</b> · 失主 ${nameOf(b.owner)} · 拾得者 ${nameOf(b.claimer)} · #${b.id}</div>
+  ${btns?`<div class=row>${btns}</div>`:''}</div>`;
+}
+function addrOf(n){const u=S.users.find(u=>u.name===n);return u?u.addr:''}
+function filtered(){
+  const q=($('q')?$('q').value:'').toLowerCase(), cat=($('fcat')?$('fcat').value:''), st=($('fst')?$('fst').value:'');
+  return S.bounties.filter(b=>{
+    if(cat&&b.cat!==cat)return false;
+    if(st&&statusOf(b)!==st)return false;
+    if(q&&!(b.title+b.desc+b.loc).toLowerCase().includes(q))return false;
+    return true;
+  });
+}
+function render(){
+  $('userSel').innerHTML=S.users.map(u=>`<option ${u.name===CUR?'selected':''}>${u.name}</option>`).join('');
+  const me=S.users.find(u=>u.name===CUR);
+  $('bal').textContent=me?`余额 ${fmt(me.balance)} ETH`:'';
+  $('tabs').innerHTML=TABS.map(t=>`<button class="${TAB===t[0]?'on':''}" onclick="TAB='${t[0]}';render()">${t[1]}</button>`).join('');
+  $('rules').innerHTML='① 发布必锁酬金<br>② 失主不能自认领<br>③ 一悬赏一拾得者<br>④ 仅失主可确认/取消<br>⑤ 已认领不可取消<br>⑥ 结算后不可重复操作<br><br>权限由合约 assert 强制，前端不灰按钮。';
+  let h='';
+  if(TAB==='hall'){
+    h=`<div class=card><h3>悬赏大厅</h3><div class=filters>
+      <input id=q placeholder="搜索 标题/描述/地点" oninput="render()" value="${($('q')?$('q').value:'')}">
+      <select id=fcat onchange="render()"><option value="">全部类别</option>${S.cats.map(c=>`<option ${($('fcat')?$('fcat').value:'')===c?'selected':''}>${c}</option>`).join('')}</select>
+      <select id=fst onchange="render()"><option value="">全部状态</option><option value=open>待认领</option><option value=claimed>已认领</option><option value=done>已结算</option><option value=cancel>已取消</option></select>
+      </div>${filtered().map(b=>itemHtml(b,false)).join('')||'<div class=empty>暂无匹配的悬赏</div>'}</div>`;
+  } else if(TAB==='mine'){
+    const my=S.bounties.filter(b=>b.owner===addrOf(CUR));
+    h=`<div class=card><h3>我的发布（${CUR}）</h3>${my.map(b=>itemHtml(b,true)).join('')||'<div class=empty>你还没有发布悬赏</div>'}</div>`;
+  } else if(TAB==='claims'){
+    const my=S.bounties.filter(b=>b.claimer===addrOf(CUR));
+    h=`<div class=card><h3>我的认领（${CUR}）</h3>${my.map(b=>itemHtml(b,false)).join('')||'<div class=empty>你还没有认领悬赏</div>'}</div>`;
+  } else if(TAB==='post'){
+    h=`<div class=card><h3>发布悬赏</h3>
+      <label>物品标题</label><input id=p_title placeholder="如：丢失校园卡一张">
+      <label>类别</label><select id=p_cat>${S.cats.map(c=>`<option>${c}</option>`).join('')}</select>
+      <label>丢失地点</label><input id=p_loc placeholder="如：江安 一食堂">
+      <label>描述</label><textarea id=p_desc rows=2 placeholder="补充特征、联系方式等"></textarea>
+      <label>酬金 (ETH)</label><input id=p_reward type=number step=0.1 value=0.5>
+      <div class=row><button class="act a-claim" onclick="publish()">发布并锁入酬金</button></div></div>`;
+  } else if(TAB==='sec'){
+    h=`<div class=card><h3>安全演示 · 越权尝试</h3>
+      <p class=mut style="font-size:13px">以当前身份 ${CUR} 对任意悬赏尝试「确认/取消」。若不是失主，合约将拒绝（only owner），证明权限链上强制。</p>
+      <label>选择悬赏</label><select id=sec_id>${S.bounties.map(b=>`<option value=${b.id}>#${b.id} ${b.title}（失主 ${nameOf(b.owner)}）</option>`).join('')}</select>
+      <div class=row><button class="act a-danger" onclick="act('confirm',{id:+$('sec_id').value})">尝试确认放款</button>
+      <button class="act a-danger" onclick="act('cancel',{id:+$('sec_id').value})">尝试取消</button></div></div>`;
+  }
+  $('main').innerHTML=h;
+  $('accounts').innerHTML=`<table><tr><th>身份</th><th>余额 ETH</th></tr>${S.users.map(u=>`<tr><td>${u.name}${u.name===CUR?' ←':''}</td><td>${fmt(u.balance)}</td></tr>`).join('')}<tr><td>合约托管</td><td>${fmt(S.contract_balance)}</td></tr></table>`;
+}
+async function publish(){
+  await act('publish',{title:$('p_title').value||'未命名物品',cat:$('p_cat').value,loc:$('p_loc').value,desc:$('p_desc').value||$('p_title').value||'失物招领',reward:$('p_reward').value||0.5});
+  TAB='mine';render();
+}
+refresh();setInterval(refresh,4000);
+</script></body></html>"""
 
 
 class Handler(BaseHTTPRequestHandler):
-    def _send(self, code, data, ctype="application/json; charset=utf-8"):
-        body = data if isinstance(data, bytes) else json.dumps(data, ensure_ascii=False).encode("utf-8")
+    chain = Chain()
+
+    def _send(self, code, body, ctype="application/json; charset=utf-8"):
+        data = body if isinstance(body, bytes) else json.dumps(body, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(data)))
         self.end_headers()
-        self.wfile.write(body)
+        self.wfile.write(data)
 
     def do_GET(self):
-        if self.path in ("/", "/index.html"):
+        if self.path == "/" or self.path.startswith("/index"):
             self._send(200, PAGE.encode("utf-8"), "text/html; charset=utf-8")
         elif self.path == "/api/state":
-            self._send(200, chain.snapshot())
+            self._send(200, self.chain.snapshot())
         else:
             self._send(404, {"error": "not found"})
 
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", 0) or 0)
-        raw = self.rfile.read(length) if length else b"{}"
-        try:
-            data = json.loads(raw.decode("utf-8") or "{}")
-        except Exception:
-            self._send(400, {"error": "bad json"})
-            return
-        if self.path == "/api/reset":
-            chain.reset()
-            self._send(200, chain.snapshot())
-        elif self.path == "/api/action":
-            self._send(200, chain.act(str(data.get("actor", "")), str(data.get("action", "")),
-                                      data.get("payload") or {}))
+        n = int(self.headers.get("Content-Length", 0))
+        body = json.loads(self.rfile.read(n) or b"{}")
+        if self.path == "/api/action":
+            self._send(200, self.chain.act(body.get("actor", ""), body.get("action", ""), body.get("payload", {})))
+        elif self.path == "/api/user":
+            self._send(200, self.chain.add_user(body.get("name", "")))
+        elif self.path == "/api/reset":
+            self._send(200, self.chain.reset())
         else:
             self._send(404, {"error": "not found"})
 
-    def log_message(self, fmt, *args):
-        print("[http]", fmt % args, flush=True)
+    def log_message(self, *a):
+        pass
 
 
 if __name__ == "__main__":
-    print(f"打开浏览器访问 http://127.0.0.1:{PORT}  （Ctrl+C 停止）", flush=True)
+    print(f"江安失物招领·悬赏托管 实用原型已启动: http://127.0.0.1:{PORT}")
     HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
