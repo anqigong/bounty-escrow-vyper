@@ -15,12 +15,29 @@ ETH = 10**18
 PORT = 8765
 SEED = ["小川", "小江", "小安"]
 CATS = ["证件", "电子产品", "钥匙", "书包", "其他"]
+SEED_ITEMS = [
+    {"name": "小川", "title": "丢失校园卡", "cat": "证件", "loc": "江安一食堂", "desc": "蓝色卡套，姓名李川", "reward": 0.5},
+    {"name": "小川", "title": "丢失黑色雨伞", "cat": "其他", "loc": "图书馆二楼", "desc": "长柄黑伞，伞柄有划痕", "reward": 0.3},
+    {"name": "小江", "title": "丢失AirPods耳机", "cat": "电子产品", "loc": "二教305", "desc": "白色充电盒，刻字Jiang", "reward": 1},
+    {"name": "小安", "title": "丢失钥匙串", "cat": "钥匙", "loc": "南门自行车棚", "desc": "带小熊挂件，三把钥匙", "reward": 0.2},
+]
 
 
 class Chain:
     def __init__(self):
+        existed = os.path.exists(STATE_FILE)
         self.users, self.journal = self._load()
         self.rebuild()
+        if not existed:
+            self._seed()
+
+    def _seed(self):
+        for it in SEED_ITEMS:
+            self._apply(it["name"], "publish", it)
+            self.journal.append({"name": it["name"], "action": "publish", "payload": it})
+        self._apply("小川", "claim", {"id": 3})
+        self.journal.append({"name": "小川", "action": "claim", "payload": {"id": 3}})
+        self._save()
 
     def _load(self):
         if os.path.exists(STATE_FILE):
@@ -43,9 +60,9 @@ class Chain:
     def reset(self):
         self.users = {n: boa.env.generate_address() for n in SEED}
         self.journal = []
-        self._save()
         self.rebuild()
-        return {"ok": True, "msg": "已重置为初始状态（3 个演示身份，各 100 ETH）"}
+        self._seed()
+        return {"ok": True, "msg": "已重置：3 个演示身份各 100 ETH + 4 条示例悬赏（含 1 条已认领）"}
 
     def add_user(self, name):
         name = name.strip()
@@ -170,7 +187,9 @@ function isTyping(){const a=document.activeElement;return a&&(a.tagName==='INPUT
 function updateSide(){const me=S.users.find(u=>u.name===CUR);
   $('bal').textContent=me?`余额 ${fmt(me.balance)} ETH`:'';
   $('accounts').innerHTML=`<table><tr><th>身份</th><th>余额 ETH</th></tr>${S.users.map(u=>`<tr><td>${u.name}${u.name===CUR?' ←':''}</td><td>${fmt(u.balance)}</td></tr>`).join('')}<tr><td>合约托管</td><td>${fmt(S.contract_balance)}</td></tr></table>`;}
-function hallListHtml(){return filtered().map(b=>itemHtml(b,false)).join('')||'<div class=empty>暂无匹配的悬赏</div>'}
+function hallListHtml(){const list=filtered().map(b=>itemHtml(b,false)).join('');
+  if(list)return list;
+  return S.bounties.length===0?'<div class=empty>还没有悬赏，去「发布悬赏」创建第一条</div>':'<div class=empty>没有匹配当前筛选的悬赏，试试清空搜索词或把类别/状态改回「全部」</div>'}
 function renderHallList(){if($('hl'))$('hl').innerHTML=hallListHtml()}
 function setUser(n){CUR=n;localStorage.setItem('cur',n);render()}
 async function addUser(){const r=await api('/api/user',{name:$('newName').value});flash(r);if(r.ok){CUR=$('newName').value.trim();$('newName').value='';}await refresh()}
