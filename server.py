@@ -163,7 +163,15 @@ const TABS=[['hall','悬赏大厅'],['mine','我的发布'],['claims','我的认
 const $=id=>document.getElementById(id);
 const fmt=x=>(+x).toFixed(2);
 async function api(p,b){const r=await fetch(p,{method:b?'POST':'GET',headers:{'Content-Type':'application/json'},body:b?JSON.stringify(b):undefined});return r.json()}
-async function refresh(){S=await api('/api/state');if(!S.users.find(u=>u.name===CUR))CUR=S.users[0]?S.users[0].name:'';localStorage.setItem('cur',CUR);render()}
+async function refresh(){S=await api('/api/state');if(!S.users.find(u=>u.name===CUR))CUR=S.users[0]?S.users[0].name:'';localStorage.setItem('cur',CUR);
+  if(isTyping()){updateSide();if($('hl'))$('hl').innerHTML=hallListHtml();}
+  else render();}
+function isTyping(){const a=document.activeElement;return a&&(a.tagName==='INPUT'||a.tagName==='SELECT'||a.tagName==='TEXTAREA')}
+function updateSide(){const me=S.users.find(u=>u.name===CUR);
+  $('bal').textContent=me?`余额 ${fmt(me.balance)} ETH`:'';
+  $('accounts').innerHTML=`<table><tr><th>身份</th><th>余额 ETH</th></tr>${S.users.map(u=>`<tr><td>${u.name}${u.name===CUR?' ←':''}</td><td>${fmt(u.balance)}</td></tr>`).join('')}<tr><td>合约托管</td><td>${fmt(S.contract_balance)}</td></tr></table>`;}
+function hallListHtml(){return filtered().map(b=>itemHtml(b,false)).join('')||'<div class=empty>暂无匹配的悬赏</div>'}
+function renderHallList(){if($('hl'))$('hl').innerHTML=hallListHtml()}
 function setUser(n){CUR=n;localStorage.setItem('cur',n);render()}
 async function addUser(){const r=await api('/api/user',{name:$('newName').value});flash(r);if(r.ok){CUR=$('newName').value.trim();$('newName').value='';}await refresh()}
 async function doReset(){const r=await api('/api/reset',{});flash(r);await refresh()}
@@ -197,17 +205,16 @@ function filtered(){
 }
 function render(){
   $('userSel').innerHTML=S.users.map(u=>`<option ${u.name===CUR?'selected':''}>${u.name}</option>`).join('');
-  const me=S.users.find(u=>u.name===CUR);
-  $('bal').textContent=me?`余额 ${fmt(me.balance)} ETH`:'';
+  updateSide();
   $('tabs').innerHTML=TABS.map(t=>`<button class="${TAB===t[0]?'on':''}" onclick="TAB='${t[0]}';render()">${t[1]}</button>`).join('');
   $('rules').innerHTML='① 发布必锁酬金<br>② 失主不能自认领<br>③ 一悬赏一拾得者<br>④ 仅失主可确认/取消<br>⑤ 已认领不可取消<br>⑥ 结算后不可重复操作<br><br>权限由合约 assert 强制，前端不灰按钮。';
   let h='';
   if(TAB==='hall'){
     h=`<div class=card><h3>悬赏大厅</h3><div class=filters>
-      <input id=q placeholder="搜索 标题/描述/地点" oninput="render()" value="${($('q')?$('q').value:'')}">
-      <select id=fcat onchange="render()"><option value="">全部类别</option>${S.cats.map(c=>`<option ${($('fcat')?$('fcat').value:'')===c?'selected':''}>${c}</option>`).join('')}</select>
-      <select id=fst onchange="render()"><option value="">全部状态</option><option value=open>待认领</option><option value=claimed>已认领</option><option value=done>已结算</option><option value=cancel>已取消</option></select>
-      </div>${filtered().map(b=>itemHtml(b,false)).join('')||'<div class=empty>暂无匹配的悬赏</div>'}</div>`;
+      <input id=q placeholder="搜索 标题/描述/地点" oninput="renderHallList()" value="${($('q')?$('q').value:'')}">
+      <select id=fcat onchange="renderHallList()"><option value="">全部类别</option>${S.cats.map(c=>`<option ${($('fcat')?$('fcat').value:'')===c?'selected':''}>${c}</option>`).join('')}</select>
+      <select id=fst onchange="renderHallList()"><option value="">全部状态</option>${[['open','待认领'],['claimed','已认领'],['done','已结算'],['cancel','已取消']].map(s=>`<option value=${s[0]} ${($('fst')?$('fst').value:'')===s[0]?'selected':''}>${s[1]}</option>`).join('')}</select>
+      </div><div id=hl>${hallListHtml()}</div></div>`;
   } else if(TAB==='mine'){
     const my=S.bounties.filter(b=>b.owner===addrOf(CUR));
     h=`<div class=card><h3>我的发布（${CUR}）</h3>${my.map(b=>itemHtml(b,true)).join('')||'<div class=empty>你还没有发布悬赏</div>'}</div>`;
@@ -230,7 +237,6 @@ function render(){
       <button class="act a-danger" onclick="act('cancel',{id:+$('sec_id').value})">尝试取消</button></div></div>`;
   }
   $('main').innerHTML=h;
-  $('accounts').innerHTML=`<table><tr><th>身份</th><th>余额 ETH</th></tr>${S.users.map(u=>`<tr><td>${u.name}${u.name===CUR?' ←':''}</td><td>${fmt(u.balance)}</td></tr>`).join('')}<tr><td>合约托管</td><td>${fmt(S.contract_balance)}</td></tr></table>`;
 }
 async function publish(){
   await act('publish',{title:$('p_title').value||'未命名物品',cat:$('p_cat').value,loc:$('p_loc').value,desc:$('p_desc').value||$('p_title').value||'失物招领',reward:$('p_reward').value||0.5});
