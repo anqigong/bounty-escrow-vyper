@@ -51,10 +51,14 @@ uv run --no-project --python 3.12 --with vyper==0.4.3 --with titanoboa==0.2.8 py
 
 # 生成可视化演示页 demo.html（数据来自真实执行）
 uv run --no-project --python 3.12 --with vyper==0.4.3 --with titanoboa==0.2.8 python demo.py
+
+# 启动交互式网页界面（后端真实调用合约，浏览器打开 http://127.0.0.1:8765）
+uv run --no-project --python 3.12 --with vyper==0.4.3 --with titanoboa==0.2.8 python server.py
 ```
 
 - 依赖版本：Python 3.12、vyper 0.4.3、titanoboa 0.2.8
 - `demo.html` 为纯静态页，双击即可在浏览器查看
+- `server.py` 本地网页界面：切换账户、点「发布 / 认领 / 确认放款 / 取消悬赏」，成功变绿、被合约拒绝变红并显示回退原因；按钮不做灰化限制，是否允许完全由合约判定
 - 也可在 [Remix](https://remix.ethereum.org/#activate=vyper) 启用 Vyper 插件后部署 `BountyEscrow.vy` 手动演示（见 `demo_script.md`）
 
 ## 真实测试输出
