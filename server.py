@@ -2,7 +2,8 @@
 # 运行: uv run --no-project --python 3.12 --with vyper==0.4.3 --with titanoboa==0.2.8 python server.py
 # 打开: http://127.0.0.1:8765
 import json, os, re, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from decimal import Decimal
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import boa
 
 if hasattr(sys.stdout, "reconfigure"):
@@ -81,8 +82,9 @@ class Chain:
         c = self.c
         if action == "publish":
             bid = c.next_id()
-            c.publish(p["desc"], value=int(float(p["reward"]) * ETH))
-            self.meta[bid] = {"title": p["title"], "cat": p["cat"], "loc": p["loc"]}
+            val = int(Decimal(str(p["reward"])) * ETH)
+            c.publish(p["desc"], value=val)
+            self.meta[bid] = {"title": p["title"], "cat": p["cat"], "loc": p["loc"], "reward": str(val)}
             return True, f"{name} 发布「{p['title']}」悬赏 #{bid}，锁入 {p['reward']} ETH"
         if action == "claim":
             c.claim(int(p["id"]))
@@ -103,8 +105,9 @@ class Chain:
         except Exception as e:
             m = re.search(r"<([^<>\n]+)>", str(e))
             return {"ok": False, "msg": "合约拒绝: " + (m.group(1) if m else str(e).splitlines()[0])}
-        self.journal.append({"name": name, "action": action, "payload": p})
-        self._save()
+        if ok:
+            self.journal.append({"name": name, "action": action, "payload": p})
+            self._save()
         return {"ok": ok, "msg": msg}
 
     def snapshot(self):
@@ -114,7 +117,8 @@ class Chain:
             m = self.meta.get(i, {})
             bs.append({"id": i, "owner": o, "claimer": cl, "reward": str(rw),
                        "desc": desc, "settled": settled,
-                       "title": m.get("title", desc), "cat": m.get("cat", "其他"), "loc": m.get("loc", "")})
+                       "title": m.get("title", desc), "cat": m.get("cat", "其他"), "loc": m.get("loc", ""),
+                       "orig_reward": m.get("reward", str(rw))})
         return {
             "users": [{"name": n, "addr": a, "balance": boa.env.get_balance(a) / ETH} for n, a in self.users.items()],
             "contract_balance": boa.env.get_balance(self.c.address) / ETH,
@@ -205,11 +209,11 @@ function itemHtml(b,manage){
   if(manage||TAB==='hall'){
     if(s==='open'&&!mine)btns+=`<button class="act a-claim" onclick="act('claim',{id:${b.id}})">认领</button>`;
     if(s==='open'&&mine)btns+=`<button class="act a-cancel" onclick="act('cancel',{id:${b.id}})">取消</button>`;
-    if(s==='claimed'&&mine)btns+=`<button class="act a-confirm" onclick="act('confirm',{id:${b.id}})">确认放款</button><button class="act a-cancel" onclick="act('cancel',{id:${b.id}})">取消</button>`;
+    if(s==='claimed'&&mine)btns+=`<button class="act a-confirm" onclick="act('confirm',{id:${b.id}})">确认放款</button>`;
   }
   return `<div class=item><div class=t>${b.title} ${stBadge(b)}<span class="badge b-cat">${b.cat}</span></div>
   <div class=d>${b.desc}${b.loc?' · 📍'+b.loc:''}</div>
-  <div class=d>酬金 <b style="color:var(--warn)">${fmt(b.reward/1e18)} ETH</b> · 失主 ${nameOf(b.owner)} · 拾得者 ${nameOf(b.claimer)} · #${b.id}</div>
+  <div class=d>酬金 <b style="color:var(--warn)">${fmt(b.orig_reward/1e18)} ETH</b> · 失主 ${nameOf(b.owner)} · 拾得者 ${nameOf(b.claimer)} · #${b.id}</div>
   ${btns?`<div class=row>${btns}</div>`:''}</div>`;
 }
 function addrOf(n){const u=S.users.find(u=>u.name===n);return u?u.addr:''}
@@ -266,6 +270,7 @@ refresh();setInterval(refresh,4000);
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     chain = Chain()
 
     def _send(self, code, body, ctype="application/json; charset=utf-8"):
@@ -302,4 +307,6 @@ class Handler(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"江安失物招领·悬赏托管 实用原型已启动: http://127.0.0.1:{PORT}")
-    HTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
+    srv.daemon_threads = True
+    srv.serve_forever()
