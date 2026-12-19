@@ -53,6 +53,18 @@ PAGE = r"""<!DOCTYPE html>
   .balance { font-size:22px; font-weight:700; color:#fbbf24; }
   .balance span { font-size:13px; color:#9aa4b8; font-weight:400; }
   .vault .balance { color:#fbbf24; }
+  .persona { color:#6b7488; font-size:12px; margin-top:2px; }
+  .roletag { font-size:12px; padding:2px 10px; border-radius:999px; border:1px solid #2c3852; color:#9aa4b8; }
+  .roletag.owner { background:#3a2c12; color:#fbbf24; border-color:#7a5a1c; }
+  .roletag.finder { background:#12283f; color:#7dd3fc; border-color:#255b8a; }
+  .rolepanel { margin-top:14px; font-size:13px; color:#9aa4b8; }
+  .rolepanel b { color:#cbd5e1; }
+  .rolepanel table { width:100%; border-collapse:collapse; margin:8px 0; font-size:13px; }
+  .rolepanel th, .rolepanel td { text-align:left; padding:4px 8px; border-bottom:1px solid #232c40; }
+  .rolepanel th { color:#6b7488; font-weight:600; }
+  .rolepanel .no { color:#f87171; }
+  .rolepanel .yes { color:#4ade80; }
+  .stateflow { font-family:Consolas,monospace; font-size:12px; color:#7dd3fc; margin-top:6px; }
   .panel { background:#161c2b; border:1px solid #232c40; border-radius:12px; padding:14px 16px; }
   .publish { display:flex; gap:14px; align-items:flex-end; flex-wrap:wrap; }
   .publish label { display:flex; flex-direction:column; gap:6px; font-size:13px; color:#9aa4b8; }
@@ -92,6 +104,18 @@ PAGE = r"""<!DOCTYPE html>
 
   <div id="banner" class="banner">选择账户后点击任意操作；按钮不做灰化限制，是否允许由合约规则判定。</div>
 
+  <div class="panel rolepanel">
+    <b>角色与规则</b>　角色相对每条悬赏：同一账户在悬赏 1 是失主、在悬赏 2 可能是拾得者或路人。
+    <table>
+      <tr><th>操作</th><th>失主</th><th>拾得者</th><th>路人</th></tr>
+      <tr><td>发布 publish</td><td class="yes">✓ 成为失主</td><td class="yes">✓</td><td class="yes">✓</td></tr>
+      <tr><td>认领 claim</td><td class="no">✗ 不能自领</td><td class="no">✗ 已被认领</td><td class="yes">✓ 未认领时</td></tr>
+      <tr><td>确认 confirm</td><td class="yes">✓ 已认领时</td><td class="no">✗ 仅失主</td><td class="no">✗ 仅失主</td></tr>
+      <tr><td>取消 cancel</td><td class="yes">✓ 未认领时</td><td class="no">✗ 仅失主</td><td class="no">✗ 仅失主</td></tr>
+    </table>
+    <div class="stateflow">待认领 →认领→ 已认领 →失主确认→ 已结算(放款)　|　待认领 →失主取消→ 已取消(退款)　|　已认领后失主不可取消</div>
+  </div>
+
   <h2>1. 选择操作账户（点击卡片切换）</h2>
   <div class="accounts" id="accounts"></div>
 
@@ -114,6 +138,7 @@ PAGE = r"""<!DOCTYPE html>
 let state = null;
 let actor = 'A';
 const ACTION_TEXT = { publish: '发布悬赏', claim: '认领', confirm: '确认放款', cancel: '取消悬赏' };
+const PERSONA = { A: '演示中扮演失主', B: '演示中扮演拾得者', C: '演示中扮演路人' };
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const shortAddr = a => a.slice(0, 6) + '…' + a.slice(-4);
@@ -151,6 +176,7 @@ function render() {
     <div class="account ${actor === acc.key ? 'active' : ''}" onclick="selectActor('${acc.key}')">
       <div class="acc-top"><span class="acc-key">${acc.key}</span><span class="acc-name">${acc.name}</span>
         ${actor === acc.key ? '<span class="tag">当前账户</span>' : ''}</div>
+      <div class="persona">${PERSONA[acc.key] || ''}</div>
       <div class="addr">${shortAddr(acc.address)}</div>
       <div class="balance">${acc.balance} <span>ETH</span></div>
     </div>`).join('') + `
@@ -163,9 +189,11 @@ function render() {
   const list = state.bounties || [];
   $('bounties').innerHTML = list.length ? list.map(b => {
     const st = b.settled ? ['已结算', 'gray'] : (b.claimer ? ['已认领', 'blue'] : ['待认领', 'amber']);
+    const myRole = b.owner_key === actor ? ['失主', 'owner'] : (b.claimer_key === actor ? ['拾得者', 'finder'] : ['路人', '']);
     return `<div class="bounty ${b.settled ? 'done' : ''}">
       <div class="b-top">
         <span class="bid">#${b.id}</span><span class="bdesc">${esc(b.desc)}</span>
+        <span class="roletag ${myRole[1]}">你的角色：${myRole[0]}</span>
         <span class="pill ${st[1]}">${st[0]}</span>
       </div>
       <div class="b-grid">
@@ -175,9 +203,9 @@ function render() {
         <div><label>已结算</label><b>${b.settled ? '是' : '否'}</b></div>
       </div>
       <div class="b-actions">
-        <button onclick="act('claim', {id: ${b.id}})">认领</button>
-        <button onclick="act('confirm', {id: ${b.id}})">确认放款</button>
-        <button onclick="act('cancel', {id: ${b.id}})">取消悬赏</button>
+        <button title="先到先得；失主不能认领自己的悬赏" onclick="act('claim', {id: ${b.id}})">认领</button>
+        <button title="仅失主可确认放款" onclick="act('confirm', {id: ${b.id}})">确认放款</button>
+        <button title="仅失主、且无人认领时可取消退款" onclick="act('cancel', {id: ${b.id}})">取消悬赏</button>
       </div>
     </div>`;
   }).join('') : '<div class="empty">暂无悬赏，先由任意账户发布一条。</div>';
@@ -191,7 +219,7 @@ function render() {
   const banner = $('banner');
   if (!last) {
     banner.className = 'banner';
-    banner.innerHTML = '选择账户后点击任意操作；按钮不做灰化限制，是否允许由合约规则判定。';
+    banner.innerHTML = '选择账户后点击任意操作；按钮不做灰化限制，是否允许由合约规则判定。角色随悬赏变化，见上方角色表。';
   } else if (last.ok) {
     banner.className = 'banner ok';
     banner.innerHTML = `<b>成功</b> · ${last.actor_name} · ${ACTION_TEXT[last.action] || last.action}${last.detail ? ' · ' + esc(last.detail) : ''}`;
@@ -221,7 +249,7 @@ class Chain:
         }
         for a in self.accounts.values():
             boa.env.set_balance(a, 100 * ETH)
-        self.names = {"A": "A 失主", "B": "B 拾得者", "C": "C 路人"}
+        self.names = {"A": "账户 A", "B": "账户 B", "C": "账户 C"}
         self.address_map = {v.lower(): k for k, v in self.accounts.items()}
         self.events = []
         self.last = None
@@ -238,7 +266,9 @@ class Chain:
             bounties.append({
                 "id": i,
                 "owner": self.label(b[0]),
+                "owner_key": self.address_map.get(str(b[0]).lower()),
                 "claimer": None if str(b[1]).lower() == ZERO else self.label(b[1]),
+                "claimer_key": None if str(b[1]).lower() == ZERO else self.address_map.get(str(b[1]).lower()),
                 "reward": round(b[2] / ETH, 6),
                 "desc": b[3],
                 "settled": bool(b[4]),
